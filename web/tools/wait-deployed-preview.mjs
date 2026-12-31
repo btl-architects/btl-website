@@ -13,8 +13,14 @@ while(Date.now()<deadline) {
     if(check.conclusion!=='success') throw new Error('Cloudflare preview deployment failed.');
     const origin=check.output?.summary?.match(/href=['"](https:\/\/[a-f0-9]{8}\.btl-website-3wo\.pages\.dev)\/?['"]/i)?.[1];
     if(!origin) throw new Error('Deployment check did not provide its immutable preview URL.');
-    const markerResponse=await fetch(`${origin}/build-status.json`,{signal:AbortSignal.timeout(30000)});
-    if(!markerResponse.ok) throw new Error('Cannot verify the deployed build marker.');
+    // Cloudflare can report success seconds before the new address answers, so
+    // an unanswered marker is retried. An answer naming the wrong build is not.
+    let markerResponse;
+    for(let attempt=1;attempt<=12 && !markerResponse?.ok;attempt++) {
+      if(attempt>1) await new Promise(resolve=>setTimeout(resolve,10000));
+      markerResponse=await fetch(`${origin}/build-status.json`,{signal:AbortSignal.timeout(30000)}).catch(()=>undefined);
+    }
+    if(!markerResponse?.ok) throw new Error(`Cannot verify the deployed build marker (${markerResponse?.status ?? 'no answer'}).`);
     const marker=await markerResponse.json();
     if(marker.sourceSha!==sha || marker.sourceDirty===true || marker.preview!==false || typeof marker.noindex!=='boolean') throw new Error('The deployed marker does not identify this published source commit.');
     appendFileSync(process.env.GITHUB_ENV,`PERFORMANCE_ORIGIN=${origin}\n`);
